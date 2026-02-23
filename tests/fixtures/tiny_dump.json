@@ -1,0 +1,3 @@
+[
+{"id":"Q1","type":"item","labels":{"en":{"language":"en","value":"Test item"},"de":{"language":"de","value":"Testobjekt"}},"descriptions":{"en":{"language":"en","value":"Tiny integration fixture"}},"claims":{"P31":[{"id":"Q1$1","rank":"normal","mainsnak":{"snaktype":"value","datatype":"wikibase-item","datavalue":{"value":{"entity-type":"item","numeric-id":42,"id":"Q42"},"type":"wikibase-entityid"}}}],"P1477":[{"id":"Q1$2","rank":"normal","mainsnak":{"snaktype":"value","datatype":"monolingualtext","datavalue":{"value":{"text":"Hello","language":"en"},"type":"monolingualtext"}}}]}}
+]

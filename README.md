@@ -33,14 +33,21 @@ dump of Wikidata (1.5 Terabytes) in less than 12 hours, using only around
 
 ## Installation
 
-Install [Rust](https://www.rust-lang.org/) 1.61 or later, then run
+Install [Rust](https://www.rust-lang.org/) with at least the crate's minimum supported version (`1.61`), then run:
 
 ```
-cargo install wd2sql
+cargo install --locked wd2sql
 ```
 
 This will compile `wd2sql` for your native CPU architecture, which is crucial
 for performance.
+
+For reproducible release-style installs and builds, prefer:
+
+```
+cargo build --release --locked
+cargo install --path . --locked
+```
 
 Note that while `wd2sql` *should* work on all platforms, I have only tested
 it on Linux.
@@ -60,12 +67,93 @@ being decompressed, without having to decompress the full dump to disk:
 bzcat latest-all.json.bz2 | wd2sql - output.db
 ```
 
+You can also pass an HTTP(S) URL directly, including compressed dumps:
+
+```bash
+wd2sql https://dumps.wikimedia.org/wikidatawiki/entities/latest-all.json.bz2 output.db
+```
+
+Use `wd2sql --help` for the authoritative list of runtime tradeoffs and flags:
+
+- `--durability fast|safe`: throughput vs durability.
+- `--allow-errors`: continue and exit 0 when recoverable errors are encountered.
+- `--quiet`: suppress periodic progress output.
+- `--progress-every N`: emit progress every `N` processed entities (`0` disables updates).
+- `--checkpoint-every N`: persist import checkpoint state every `N` successful entities.
+- `--resume`: continue from the saved checkpoint state in an existing database.
+- `--label-language CODE`: use `CODE` for `meta.label`/`meta.description` extraction (`en` by default).
+- `--text-language CODE`: use `CODE` when selecting multilingual string values (`en` by default).
+
+When `--resume` is used with URL input, `wd2sql` currently restarts the HTTP
+stream from the beginning and skips checkpointed lines before processing new
+entities. This keeps resume behavior deterministic, but can re-download
+already processed data.
+
+### Durability mode
+
+`wd2sql` can now run with an explicit import durability mode:
+
+```bash
+wd2sql --durability fast <JSON_FILE> <SQLITE_FILE>
+wd2sql --durability safe <JSON_FILE> <SQLITE_FILE>
+```
+
+Default mode is `fast`:
+- `fast`: `synchronous=OFF`, `journal_mode=OFF`.
+- `safe`: `synchronous=FULL`, `journal_mode=WAL`.
+
+`safe` is intended for recovery-oriented imports with a stronger durability
+contract, while `fast` maximizes throughput.
+
+### Failure semantics
+
+`wd2sql` exits with non-zero status when any parse/store/transaction/index
+error is recorded, so pipelines can detect a failed import.
+
+`--allow-errors` relaxes this behavior and exits with zero even when those
+errors occurred. In this mode, the summary still reports the full error counts.
+
+Recommended usage patterns:
+
+```bash
+wd2sql --durability fast --progress-every 25000 <JSON_FILE> <SQLITE_FILE>
+wd2sql --durability safe <JSON_FILE> <SQLITE_FILE>
+wd2sql --durability fast --allow-errors --progress-every 0 <JSON_FILE> <SQLITE_FILE>
+```
+
+### Quick validation query pack
+
+After each import, run this compact query set to catch obvious issues early:
+
+```bash
+sqlite3 <SQLITE_FILE> \
+  "SELECT schema_version, durability_mode, index_strategy, options FROM schema_metadata;"
+
+sqlite3 <SQLITE_FILE> \
+  "SELECT COUNT(*) FROM meta;"
+
+sqlite3 <SQLITE_FILE> \
+  "SELECT COUNT(*) AS none_claims FROM none UNION ALL SELECT COUNT(*) AS unknown_claims FROM unknown;"
+
+sqlite3 <SQLITE_FILE> \
+  "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
+```
+
+Optional: verify storage shape against expectations:
+
+```bash
+sqlite3 <SQLITE_FILE> \
+  "SELECT COUNT(*) FROM sqlite_master WHERE type='index';"
+
+sqlite3 <SQLITE_FILE> \
+  "SELECT id, label, description FROM meta LIMIT 5;"
+```
 
 ## Database structure
 
 ### IDs
 
-Wikidata IDs consist of a type prefix (`Q`/`P`/`L`) plus an integer.
+Wikidata IDs consist of a type prefix (`Q`/`P`/`L`/`E`) plus an integer.
 `wd2sql` encodes both of these as a single 32-bit integer (64-bit for
 form and sense IDs):
 
@@ -75,6 +163,8 @@ form and sense IDs):
   plus 1 billion. For example, `P31` becomes `1000000031`.
 * **Lexeme IDs** are represented as the integer part of their ID,
   plus 2 billion. For example, `L234` becomes `2000000234`.
+* **EntitySchema IDs** are represented as the integer part of their ID,
+  plus 3 billion. For example, `E339` becomes `3000000339`.
 * **Form IDs** are represented as the encoded ID of their associated lexeme
   (see above), plus 100 billion times their integer form ID.
   For example, `L99-F2` becomes `202000000099`.
@@ -90,15 +180,58 @@ automatically by algorithms, and manually by humans.
 In all tables, the `id` column contains the Wikidata ID of the subject entity,
 encoded as described above. The following tables are generated:
 
-* `meta`, which contains the English `label` and `description` for each entity,
-  or `NULL` if the entity doesn't have an English label or description.
+* `meta`, which contains language-selected `label` and `description` for each entity,
+  or `NULL` if the entity doesn't have values for the selected `--label-language`.
 * `string`, `entity`, `coordinates`, `quantity`, and `time`, which contain
   the values of claims associated with each entity. The table in which an
   individual claim value is stored corresponds to the property's
   [value type](https://www.wikidata.org/wiki/Special:ListDatatypes),
-  and the property is identified by the `property_id` column.
+  and the property is identified by the `property_id` column. `wikibase-entityid`
+  claim targets now include EntitySchema (`E...`) values in addition to item/property/lexeme IDs.
 * `none` and `unknown`, which contain `id`/`property_id` pairs identifying
   claims whose value is "no value" and "unknown value", respectively.
+* Multilingual values from the Wikidata claim data type are treated according to
+  `--text-language`: if no matching entry is available, the claim is skipped and
+  counted as a skipped
+  multilingual claim instead of being written to the `none` table.
+* `schema_metadata`, which stores schema version, creation timestamp, and import
+  options (`durability_mode`, `index_strategy`, and runtime options payload).
+
+### Index strategy
+
+The index set was reviewed and reduced from per-column indexing across all claim
+tables to a leaner baseline:
+
+- `meta`: `id`, `label`, `description`
+- `string`: `id`, `property_id`, `string`
+- `entity`: `id`, `property_id`, `entity_id`
+- `coordinates`: `id`, `property_id`
+- `quantity`: `id`, `property_id`
+- `time`: `id`, `property_id`
+- `none` and `unknown`: `id`, `property_id`
+
+### Benchmark notes (index build and size)
+
+Capture import time and resulting file size to compare durability modes:
+
+```bash
+/usr/bin/time -p wd2sql --durability fast <JSON_FILE> <FAST_DB>
+ls -lh <FAST_DB>
+
+/usr/bin/time -p wd2sql --durability safe <JSON_FILE> <SAFE_DB>
+ls -lh <SAFE_DB>
+```
+
+Useful probes:
+
+```sql
+SELECT COUNT(*) FROM sqlite_master WHERE type = 'index';
+PRAGMA page_count;
+PRAGMA page_size;
+```
+
+Multiply `page_count * page_size` to estimate on-disk size from SQLite internals, and
+record the command output with machine/dataset details so results are reproducible.
 
 ### Example: Finding red fruits
 
