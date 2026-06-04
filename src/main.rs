@@ -511,6 +511,7 @@ fn store_entity(
         EntityId(id) => q_id(id),
         PropertyId(id) => p_id(id),
         LexemeId(id) => l_id(id),
+        _ => return Ok(()),
     };
 
     meta_statement.execute((
