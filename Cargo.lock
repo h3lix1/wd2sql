@@ -1432,9 +1432,9 @@ checksum = "5f20c57d8d7db6d3b86154206ae5d8fba62dd39573114de97c2cb0578251f8e1"
 
 [[package]]
 name = "wikidata"
-version = "0.3.0"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07d19ad714e711402919ebe67d63512a956126125d1c8aec4bdc4d28a9b8e544"
+checksum = "a34b80c94c1d2e5df9e3e7dcb886e646b2cf148773f689da670d8f11849d8c72"
 dependencies = [
  "chrono",
  "lazy_static",

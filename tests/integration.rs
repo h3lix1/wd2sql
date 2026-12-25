@@ -142,6 +142,7 @@ fn spawn_http_fixture_server(
 }
 
 const FIXTURE: &str = include_str!("fixtures/tiny_dump.json");
+const FIXTURE_REAL_Q102_SITELINKS: &str = include_str!("fixtures/real_q102_sitelinks.json");
 const FIXTURE_WITH_TWO_ENTITIES: &str = "\
 [\n\
 {\"id\":\"Q1\",\"type\":\"item\",\"labels\":{\"en\":{\"language\":\"en\",\"value\":\"Entity one\"}},\"descriptions\":{\"en\":{\"language\":\"en\",\"value\":\"First entity\"}},\"claims\":{}},\n\
@@ -239,6 +240,13 @@ fn process_tiny_dump_into_sqlite() {
         .expect("unknown table should be queryable");
     assert_eq!(unknown_count, 0);
 
+    let sitelinks_count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM sitelinks WHERE id = 1", (), |row| {
+            row.get(0)
+        })
+        .expect("sitelinks table should be queryable");
+    assert_eq!(sitelinks_count, 0);
+
     let metadata: (i64, String, String, String, String) = connection
         .query_row(
             "SELECT schema_version, created_at, durability_mode, index_strategy, options FROM schema_metadata",
@@ -246,7 +254,7 @@ fn process_tiny_dump_into_sqlite() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .expect("schema metadata should be queryable");
-    assert_eq!(metadata.0, 2);
+    assert_eq!(metadata.0, 3);
     assert!(!metadata.1.is_empty());
     assert_eq!(metadata.2, "fast");
     assert_eq!(metadata.3, "lean");
@@ -269,6 +277,15 @@ fn process_tiny_dump_into_sqlite() {
         )
         .expect("string indexes should be queryable");
     assert_eq!(string_index_count, 3);
+
+    let sitelinks_index_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_index_list('sitelinks')",
+            (),
+            |row| row.get(0),
+        )
+        .expect("sitelinks indexes should be queryable");
+    assert_eq!(sitelinks_index_count, 2);
 
     let coordinates_index_count: i64 = connection
         .query_row(
@@ -296,6 +313,90 @@ fn process_tiny_dump_into_sqlite() {
         )
         .expect("index presence should be queryable");
     assert_eq!(precision_index_exists, 0);
+
+    let _ = fs::remove_file(&fixture_path);
+    let _ = fs::remove_file(&sqlite_path);
+}
+
+#[test]
+fn process_real_wikidata_entity_with_sitelinks_into_sqlite() {
+    // Derived from WikiData dump latest-all.json.bz2 (downloaded 2026-05-30), entity Q102,
+    // trimmed to selected labels, descriptions, claims, and sitelinks.
+    let base = std::env::temp_dir();
+    let fixture_path = base.join("wd2sql_real_q102_sitelinks_fixture.json");
+    let sqlite_path = base.join(format!(
+        "wd2sql_real_q102_sitelinks_{}.db",
+        std::process::id()
+    ));
+
+    fs::write(&fixture_path, FIXTURE_REAL_Q102_SITELINKS)
+        .expect("failed to write real sitelinks fixture file");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wd2sql"))
+        .arg(&fixture_path)
+        .arg(&sqlite_path)
+        .output()
+        .expect("failed to run wd2sql");
+
+    assert!(output.status.success(), "wd2sql failed: {output:?}");
+
+    let connection = Connection::open(&sqlite_path).expect("failed to open sqlite output");
+
+    let label: String = connection
+        .query_row("SELECT label FROM meta WHERE id = 102", (), |row| {
+            row.get(0)
+        })
+        .expect("real entity meta row should exist");
+    assert_eq!(label, "pneumonoultramicroscopicsilicovolcanoconiosis");
+
+    let mut sitelinks_statement = connection
+        .prepare("SELECT sitename, title FROM sitelinks WHERE id = 102 ORDER BY sitename")
+        .expect("sitelinks query should prepare");
+    let sitelinks: Vec<(String, String)> = sitelinks_statement
+        .query_map((), |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("sitelinks query should run")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("sitelinks rows should be readable");
+    assert_eq!(
+        sitelinks,
+        vec![
+            (
+                "dewiki".to_string(),
+                "Pneumonoultramicroscopicsilicovolcanoconiosis".to_string(),
+            ),
+            (
+                "enwiki".to_string(),
+                "Pneumonoultramicroscopicsilicovolcanoconiosis".to_string(),
+            ),
+            (
+                "jawiki".to_string(),
+                "ニューモノウルトラマイクロスコーピックシリコヴォルケーノコニオシス".to_string(),
+            ),
+            // ptwiki has badge Q70894304; badges are not stored, but the sitelink itself is.
+            (
+                "ptwiki".to_string(),
+                "Pneumoultramicroscopicossilicovulcanoconiose".to_string(),
+            ),
+        ]
+    );
+
+    let entity_claim_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM entity WHERE id = 102 AND property_id = 1000000031 AND entity_id = 101991",
+            (),
+            |row| row.get(0),
+        )
+        .expect("entity claim count should be queryable");
+    assert_eq!(entity_claim_count, 1);
+
+    let string_claim_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM string WHERE id = 102 AND property_id = 1000000373 AND string = 'Pneumonoultramicroscopicsilicovolcanoconiosis'",
+            (),
+            |row| row.get(0),
+        )
+        .expect("string claim count should be queryable");
+    assert_eq!(string_claim_count, 1);
 
     let _ = fs::remove_file(&fixture_path);
     let _ = fs::remove_file(&sqlite_path);
