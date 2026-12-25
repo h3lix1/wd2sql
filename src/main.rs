@@ -22,7 +22,7 @@ use rusqlite::{Connection, Statement};
 use serde_json::{Number, Value as JsonValue};
 use wikidata::{Entity, Lang, Rank, SiteName, WikiId};
 
-use crate::id::{e_id, l_id, p_id, q_id};
+use crate::id::{e_id, entity_id_to_u64, p_id};
 use crate::value::{IndexingStrategy, PreparedValueStatements, Value, VALUE_TYPES};
 
 #[cfg(not(target_env = "msvc"))]
@@ -519,17 +519,6 @@ impl std::fmt::Display for StoreEntityError {
 
 impl std::error::Error for StoreEntityError {}
 
-fn entity_id_to_u64(id: WikiId) -> Result<u64, StoreEntityError> {
-    use WikiId::*;
-
-    match id {
-        EntityId(id) => Ok(q_id(id)),
-        PropertyId(id) => Ok(p_id(id)),
-        LexemeId(id) => Ok(l_id(id)),
-        unsupported => Err(StoreEntityError::UnsupportedEntityId(unsupported)),
-    }
-}
-
 fn store_entity(
     meta_statement: &mut Statement,
     prepared_value_statements: &mut PreparedValueStatements<'_>,
@@ -538,7 +527,7 @@ fn store_entity(
     label_language: &Lang,
     text_language: &Lang,
 ) -> Result<(), StoreEntityError> {
-    let id = entity_id_to_u64(entity.id)?;
+    let id = entity_id_to_u64(entity.id).ok_or(StoreEntityError::UnsupportedEntityId(entity.id))?;
 
     meta_statement.execute((
         id,
@@ -916,26 +905,4 @@ fn main() -> ExitCode {
     println!("Finished.");
 
     ExitCode::SUCCESS
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use wikidata::{Lid, Pid, Qid};
-
-    #[test]
-    fn maps_supported_entity_ids() {
-        assert_eq!(
-            entity_id_to_u64(WikiId::EntityId(Qid(42))).expect("item ID should be supported"),
-            42
-        );
-        assert_eq!(
-            entity_id_to_u64(WikiId::PropertyId(Pid(31))).expect("property ID should be supported"),
-            1_000_000_031
-        );
-        assert_eq!(
-            entity_id_to_u64(WikiId::LexemeId(Lid(7))).expect("lexeme ID should be supported"),
-            2_000_000_007
-        );
-    }
 }
