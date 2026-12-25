@@ -20,7 +20,7 @@ use humantime::format_duration;
 use lazy_static::lazy_static;
 use rusqlite::{Connection, Statement};
 use serde_json::{Number, Value as JsonValue};
-use wikidata::{Entity, Lang, Rank, WikiId};
+use wikidata::{Entity, Lang, Rank, SiteName, WikiId};
 
 use crate::id::{e_id, l_id, p_id, q_id};
 use crate::value::{IndexingStrategy, PreparedValueStatements, Value, VALUE_TYPES};
@@ -124,7 +124,7 @@ impl DurabilityMode {
     }
 }
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 fn create_schema_metadata(
     connection: &Connection,
@@ -253,8 +253,12 @@ impl ImportErrorCounts {
 }
 
 fn create_tables(connection: &Connection) -> rusqlite::Result<()> {
-    connection
-        .execute_batch("CREATE TABLE meta (id INTEGER NOT NULL, label TEXT, description TEXT);")?;
+    connection.execute_batch(
+        "
+        CREATE TABLE meta (id INTEGER NOT NULL, label TEXT, description TEXT);
+        CREATE TABLE sitelinks (id INTEGER NOT NULL, sitename TEXT NOT NULL, title TEXT NOT NULL);
+        ",
+    )?;
 
     for value_type in VALUE_TYPES.iter() {
         value_type.create_table(connection)?;
@@ -267,13 +271,8 @@ fn create_indices(
     connection: &Connection,
     index_strategy: IndexingStrategy,
 ) -> rusqlite::Result<()> {
-    connection.execute_batch(
-        "
-        CREATE INDEX IF NOT EXISTS meta_id_index ON meta (id);
-        CREATE INDEX IF NOT EXISTS meta_label_index ON meta (label);
-        CREATE INDEX IF NOT EXISTS meta_description_index ON meta (description);
-        ",
-    )?;
+    index_strategy.create_indices(connection, "meta")?;
+    index_strategy.create_indices(connection, "sitelinks")?;
 
     for value_type in VALUE_TYPES.iter() {
         value_type.create_indices(connection, index_strategy)?;
@@ -497,6 +496,40 @@ fn rewrite_entity_schema_ids_in_entity_json(entity_json: &mut JsonValue) -> usiz
     rewritten_count
 }
 
+#[derive(Debug)]
+enum StoreEntityError {
+    Sqlite(rusqlite::Error),
+    UnsupportedEntityId(WikiId),
+}
+
+impl From<rusqlite::Error> for StoreEntityError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl std::fmt::Display for StoreEntityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sqlite(error) => write!(f, "{}", error),
+            Self::UnsupportedEntityId(id) => write!(f, "unsupported entity ID type: {:?}", id),
+        }
+    }
+}
+
+impl std::error::Error for StoreEntityError {}
+
+fn entity_id_to_u64(id: WikiId) -> Result<u64, StoreEntityError> {
+    use WikiId::*;
+
+    match id {
+        EntityId(id) => Ok(q_id(id)),
+        PropertyId(id) => Ok(p_id(id)),
+        LexemeId(id) => Ok(l_id(id)),
+        unsupported => Err(StoreEntityError::UnsupportedEntityId(unsupported)),
+    }
+}
+
 fn store_entity(
     meta_statement: &mut Statement,
     prepared_value_statements: &mut PreparedValueStatements<'_>,
@@ -504,15 +537,8 @@ fn store_entity(
     skipped_multilingual: &mut usize,
     label_language: &Lang,
     text_language: &Lang,
-) -> rusqlite::Result<()> {
-    use WikiId::*;
-
-    let id = match entity.id {
-        EntityId(id) => q_id(id),
-        PropertyId(id) => p_id(id),
-        LexemeId(id) => l_id(id),
-        _ => return Ok(()),
-    };
+) -> Result<(), StoreEntityError> {
+    let id = entity_id_to_u64(entity.id)?;
 
     meta_statement.execute((
         id,
@@ -532,6 +558,11 @@ fn store_entity(
 
             value.store(prepared_value_statements, id, p_id(pid))?;
         }
+    }
+
+    for (site_name, sitelink_value) in entity.sitelinks {
+        let SiteName(name) = site_name;
+        prepared_value_statements.store_sitelink(id, &name, &sitelink_value.title)?;
     }
 
     Ok(())
@@ -885,4 +916,26 @@ fn main() -> ExitCode {
     println!("Finished.");
 
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wikidata::{Lid, Pid, Qid};
+
+    #[test]
+    fn maps_supported_entity_ids() {
+        assert_eq!(
+            entity_id_to_u64(WikiId::EntityId(Qid(42))).expect("item ID should be supported"),
+            42
+        );
+        assert_eq!(
+            entity_id_to_u64(WikiId::PropertyId(Pid(31))).expect("property ID should be supported"),
+            1_000_000_031
+        );
+        assert_eq!(
+            entity_id_to_u64(WikiId::LexemeId(Lid(7))).expect("lexeme ID should be supported"),
+            2_000_000_007
+        );
+    }
 }

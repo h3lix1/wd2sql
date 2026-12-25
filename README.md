@@ -24,7 +24,7 @@ dump of Wikidata (1.5 Terabytes) in less than 12 hours, using only around
   of the dump that are specific to Wikidata, and will fail when run on other
   semantic databases.
 * a complete replacement for traditional datastores such as Wikibase.
-  In particular, the SQLite database currently does not contain sitelinks,
+  In particular, the SQLite database currently does not contain
   aliases, qualifiers, references, non-English labels and descriptions,
   and a few other pieces of information that are present in the dumps.
 * in any way affiliated with, or endorsed by, the Wikidata project and/or
@@ -182,6 +182,8 @@ encoded as described above. The following tables are generated:
 
 * `meta`, which contains language-selected `label` and `description` for each entity,
   or `NULL` if the entity doesn't have values for the selected `--label-language`.
+* `sitelinks`, which contains the `sitename` and `title` of each sitelink
+  associated with an entity. Sitelink badges are not currently supported.
 * `string`, `entity`, `coordinates`, `quantity`, and `time`, which contain
   the values of claims associated with each entity. The table in which an
   individual claim value is stored corresponds to the property's
@@ -203,6 +205,7 @@ The index set was reviewed and reduced from per-column indexing across all claim
 tables to a leaner baseline:
 
 - `meta`: `id`, `label`, `description`
+- `sitelinks`: `id`, `sitename`
 - `string`: `id`, `property_id`, `string`
 - `entity`: `id`, `property_id`, `entity_id`
 - `coordinates`: `id`, `property_id`

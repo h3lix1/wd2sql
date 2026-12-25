@@ -47,6 +47,7 @@ impl IndexingStrategy {
         match self {
             Self::Lean => match table_name {
                 "meta" => &["id", "label", "description"],
+                "sitelinks" => &["id", "sitename"],
                 "string" => &["id", "property_id", "string"],
                 "entity" => &["id", "property_id", "entity_id"],
                 "coordinates" => &["id", "property_id"],
@@ -57,6 +58,17 @@ impl IndexingStrategy {
                 _ => &["id", "property_id"],
             },
         }
+    }
+
+    pub fn create_indices(self, connection: &Connection, table_name: &str) -> rusqlite::Result<()> {
+        for column_name in self.index_columns(table_name).iter() {
+            connection.execute_batch(&format!(
+                "CREATE INDEX IF NOT EXISTS {}_{}_index ON {} ({});",
+                table_name, column_name, table_name, column_name,
+            ))?;
+        }
+
+        Ok(())
     }
 }
 
@@ -99,6 +111,7 @@ pub struct PreparedValueStatements<'conn> {
     time: Statement<'conn>,
     none: Statement<'conn>,
     unknown: Statement<'conn>,
+    sitelinks: Statement<'conn>,
 }
 
 impl<'conn> PreparedValueStatements<'conn> {
@@ -119,7 +132,14 @@ impl<'conn> PreparedValueStatements<'conn> {
             none: connection.prepare("INSERT INTO none (id, property_id) VALUES (?1, ?2)")?,
             unknown: connection
                 .prepare("INSERT INTO unknown (id, property_id) VALUES (?1, ?2)")?,
+            sitelinks: connection
+                .prepare("INSERT INTO sitelinks (id, sitename, title) VALUES (?1, ?2, ?3)")?,
         })
+    }
+
+    pub fn store_sitelink(&mut self, id: u64, sitename: &str, title: &str) -> rusqlite::Result<()> {
+        self.sitelinks.execute((id, sitename, title))?;
+        Ok(())
     }
 }
 
@@ -195,16 +215,7 @@ impl Value {
         index_strategy: IndexingStrategy,
     ) -> rusqlite::Result<()> {
         let (table_name, _) = self.table_definition();
-        let columns_to_index = index_strategy.index_columns(&table_name);
-
-        for column_name in columns_to_index.iter() {
-            connection.execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS {}_{}_index ON {} ({});",
-                table_name, column_name, table_name, column_name,
-            ))?;
-        }
-
-        Ok(())
+        index_strategy.create_indices(connection, &table_name)
     }
 
     pub fn store(
@@ -440,11 +451,7 @@ mod tests {
     fn stores_values_with_reused_prepared_statements() {
         let connection = Connection::open_in_memory().expect("failed to open in-memory sqlite");
 
-        for value_type in VALUE_TYPES.iter() {
-            value_type
-                .create_table(&connection)
-                .expect("failed to create table");
-        }
+        crate::create_tables(&connection).expect("failed to create tables");
 
         let mut statements =
             PreparedValueStatements::prepare(&connection).expect("failed to prepare statements");
